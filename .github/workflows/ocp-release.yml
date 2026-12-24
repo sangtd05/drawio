@@ -1,0 +1,23 @@
+name: ocp-release
+
+on:
+  push:
+    tags:
+      - "ocp-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y zip
+      - run: node ocp/scripts/package.mjs
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ocp/release/drawio-web-*.zip
