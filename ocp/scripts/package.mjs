@@ -6,9 +6,12 @@ import { fileURLToPath } from "node:url";
 const ocpDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repoDir = path.dirname(ocpDir);
 const versionFile = path.join(repoDir, "VERSION");
-let version = existsSync(versionFile)
-  ? readFileSync(versionFile, "utf8").trim()
-  : execFileSync("git", ["show", "HEAD:VERSION"], { cwd: repoDir, encoding: "utf8" }).trim();
+let version = process.env.OCP_VERSION;
+if (!version) {
+  version = existsSync(versionFile)
+    ? readFileSync(versionFile, "utf8").trim()
+    : execFileSync("git", ["show", "HEAD:VERSION"], { cwd: repoDir, encoding: "utf8" }).trim();
+}
 version = version.replace(/^v/, "");
 
 const webapp = path.join(repoDir, "src/main/webapp");
