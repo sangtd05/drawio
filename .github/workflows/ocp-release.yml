@@ -1,0 +1,92 @@
+name: ocp-release
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ocp
+          fetch-depth: 1
+      - name: Check upstream
+        id: up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, urllib.error, urllib.request
+          repo = "jgraph/drawio"
+          mine = os.environ["GITHUB_REPOSITORY"]
+          tok = os.environ.get("GH_TOKEN", "")
+          def get(url, raw=False):
+              req = urllib.request.Request(url, headers={"User-Agent": "ocp-release"})
+              if not raw:
+                  req.add_header("Accept", "application/vnd.github+json")
+              if tok:
+                  req.add_header("Authorization", f"Bearer {tok}")
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return r.read().decode() if raw else json.load(r)
+          rel = get(f"https://api.github.com/repos/{repo}/releases/latest")
+          up_tag = rel["tag_name"]
+          version = up_tag.lstrip("v")
+          file_version = get(f"https://raw.githubusercontent.com/{repo}/{up_tag}/VERSION", raw=True).strip().lstrip("v")
+          if file_version != version:
+              raise SystemExit(f"upstream VERSION {file_version} does not match tag {up_tag}")
+          tag = f"ocp-v{version}"
+          print(f"up_tag={up_tag}")
+          print(f"version={version}")
+          print(f"tag={tag}")
+          try:
+              get(f"https://api.github.com/repos/{mine}/releases/tags/{tag}")
+              print("need=0")
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+              print("need=1")
+          PY
+      - name: Sync upstream
+        id: sync
+        if: steps.up.outputs.need == '1'
+        env:
+          UP_TAG: ${{ steps.up.outputs.up_tag }}
+        run: |
+          set -euo pipefail
+          git fetch --unshallow origin ocp || git fetch origin ocp
+          git remote add upstream https://github.com/jgraph/drawio.git
+          git fetch --filter=blob:none upstream "refs/tags/$UP_TAG:refs/remotes/upstream/$UP_TAG"
+          UP_SHA=$(git rev-parse "refs/remotes/upstream/$UP_TAG^{commit}")
+          if ! git merge-base --is-ancestor "$UP_SHA" HEAD; then
+            git -c user.name="github-actions[bot]" -c user.email="github-actions[bot]@users.noreply.github.com" merge --no-edit "$UP_SHA"
+          fi
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - if: steps.up.outputs.need == '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build
+        if: steps.up.outputs.need == '1'
+        env:
+          OCP_VERSION: ${{ steps.up.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y zip
+          node ocp/scripts/package.mjs
+      - name: Push branch
+        if: steps.up.outputs.need == '1'
+        run: git push origin HEAD:ocp
+      - name: Release
+        if: steps.up.outputs.need == '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.up.outputs.tag }}
+          target_commitish: ${{ steps.sync.outputs.head }}
+          files: ocp/release/drawio-web-*.zip
